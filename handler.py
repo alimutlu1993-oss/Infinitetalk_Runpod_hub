@@ -163,6 +163,9 @@ def get_history(prompt_id):
         return json.loads(response.read())
 
 
+DIAG = {}
+
+
 def get_videos(ws, prompt, input_type="image", person_count="single"):
     prompt_id = queue_prompt(prompt, input_type, person_count)["prompt_id"]
     logger.info(f"워크플로우 실행 시작: prompt_id={prompt_id}")
@@ -172,6 +175,8 @@ def get_videos(ws, prompt, input_type="image", person_count="single"):
         out = ws.recv()
         if isinstance(out, str):
             message = json.loads(out)
+            if message["type"] in ("execution_error", "execution_interrupted", "execution_cached"):
+                DIAG.setdefault("events", []).append({"type": message["type"], "data": str(message.get("data"))[:1500]})
             if message["type"] == "executing":
                 data = message["data"]
                 if data["node"] is not None:
@@ -184,6 +189,8 @@ def get_videos(ws, prompt, input_type="image", person_count="single"):
 
     logger.info(f"히스토리 조회 중: prompt_id={prompt_id}")
     history = get_history(prompt_id)[prompt_id]
+    DIAG["status"] = str(history.get("status"))[:2500]
+    DIAG["output_nodes"] = {k: list(v.keys()) for k, v in history.get("outputs", {}).items()}
     logger.info(f"출력 노드 수: {len(history['outputs'])}")
 
     for node_id in history["outputs"]:
@@ -553,7 +560,7 @@ def handler(job):
 
     if not output_video_path:
         logger.error("출력 비디오를 찾을 수 없습니다. 모든 노드가 비어있습니다.")
-        return {"error": "비디오를 찾을 수 없습니다."}
+        return {"error": "Video nicht gefunden", "diagnose": DIAG}
 
     # 비디오 파일 존재 여부 확인
     if not os.path.exists(output_video_path):
