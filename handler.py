@@ -453,6 +453,21 @@ def handler(job):
     if person_count == "multi" and wav_path_2:
         logger.info(f"두 번째 오디오 파일 크기: {os.path.getsize(wav_path_2)} bytes")
 
+    # Neue ComfyUI-Versionen akzeptieren nur Dateien im Eingabeordner (relative Namen)
+    import shutil
+    comfy_in = "/ComfyUI/input"
+    os.makedirs(comfy_in, exist_ok=True)
+
+    def to_comfy_input(path, tag):
+        name = f"{task_id}_{tag}{os.path.splitext(path)[1]}"
+        shutil.copyfile(path, os.path.join(comfy_in, name))
+        return name
+
+    media_path = to_comfy_input(media_path, "media")
+    wav_path = to_comfy_input(wav_path, "audio1")
+    if person_count == "multi" and wav_path_2:
+        wav_path_2 = to_comfy_input(wav_path_2, "audio2")
+
     # 워크플로우 노드 설정
     if input_type == "image":
         # I2V 워크플로우: 이미지 입력 설정
