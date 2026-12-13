@@ -46,6 +46,9 @@ RUN cd /ComfyUI/custom_nodes && \
     cd ComfyUI-WanVideoWrapper && \
     pip install -r requirements.txt
 
+# transformers 5.x liefert keine hidden_states fuer das MultiTalk-Audiomodell -> aeltere, getestete Versionen festhalten
+RUN pip install "transformers==4.57.1" "diffusers==0.35.2" "huggingface_hub<1.0" "tokenizers<0.23"
+
 COPY . .
 RUN chmod +x /entrypoint.sh /download_models.sh
 
