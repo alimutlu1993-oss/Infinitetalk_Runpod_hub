@@ -18,6 +18,8 @@ fetch "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/
 pids="$pids $!"
 fetch "https://huggingface.co/Kijai/MelBandRoFormer_comfy/resolve/main/MelBandRoformer_fp16.safetensors" "/ComfyUI/models/diffusion_models/MelBandRoformer_fp16.safetensors" &
 pids="$pids $!"
+fetch "https://huggingface.co/Kijai/wav2vec2_safetensors/resolve/main/wav2vec2-chinese-base_fp16.safetensors" "/ComfyUI/models/wav2vec2/wav2vec2-chinese-base_fp16.safetensors" &
+pids="$pids $!"
 for p in $pids; do wait $p || fail=1; done
 if [ $fail -ne 0 ]; then echo "Modell-Download fehlgeschlagen"; exit 1; fi
 echo "Alle Modelle bereit"
