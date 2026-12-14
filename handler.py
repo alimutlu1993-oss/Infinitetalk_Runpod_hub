@@ -295,6 +295,15 @@ def handler(job):
     logger.info(f"Received job input: {log_input}")
     task_id = f"task_{uuid.uuid4()}"
 
+    # LongCat 1.5: eigener Zweig (InfiniteTalk-Pfad unten bleibt unveraendert)
+    if job_input.get("model") == "longcat15":
+        try:
+            import longcat_handler
+            return longcat_handler.run(job_input, process_input, task_id, get_audio_duration)
+        except Exception as e:
+            logger.exception("LongCat-Fehler")
+            return {"error": f"LongCat: {e}", "diagnose": getattr(longcat_handler, "DIAG", {}) if "longcat_handler" in dir() else {}}
+
     # 입력 타입과 인물 수 확인
     input_type = job_input.get("input_type", "image")  # "image" 또는 "video"
     person_count = job_input.get("person_count", "single")  # "single" 또는 "multi"
