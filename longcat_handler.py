@@ -7,7 +7,37 @@ import websocket
 log = logging.getLogger("longcat")
 SERVER = "127.0.0.1"
 MAX_FRAMES = 253
+MAX_GEN_S = 1200      # harte Obergrenze fuer die ComfyUI-Laufzeit (Sekunden); Job wird danach abgebrochen
 DIAG = {}
+import threading
+
+class Monitor(threading.Thread):
+    """Protokolliert RAM (Container) und VRAM waehrend des ganzen Auftrags (alle 5 s)."""
+    def __init__(self):
+        super().__init__(daemon=True); self.stop = False; self.rows = []; self.t0 = time.time()
+        self.peak_ram = 0; self.peak_vram = 0
+    def sample(self):
+        ram = vram = None
+        try:
+            m = dict(l.split(":")[0:2] for l in open("/proc/meminfo").read().splitlines())
+            tot = int(m["MemTotal"].split()[0]); av = int(m["MemAvailable"].split()[0])
+            ram = round((tot - av) / 1048576, 1); self.ram_total = round(tot / 1048576, 1)
+        except Exception: pass
+        try:
+            o = subprocess.run(["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"],
+                               capture_output=True, text=True, timeout=5).stdout.split(",")
+            vram = round(int(o[0]) / 1024, 1); self.vram_total = round(int(o[1]) / 1024, 1)
+        except Exception: pass
+        if ram: self.peak_ram = max(self.peak_ram, ram)
+        if vram: self.peak_vram = max(self.peak_vram, vram)
+        self.rows.append([round(time.time() - self.t0), ram, vram])
+    def run(self):
+        while not self.stop:
+            self.sample(); time.sleep(5)
+    def summary(self):
+        return {"ram_peak_gb": self.peak_ram, "ram_total_gb": getattr(self, "ram_total", None),
+                "vram_peak_gb": self.peak_vram, "vram_total_gb": getattr(self, "vram_total", None),
+                "verlauf_s_ramGB_vramGB": self.rows[::2][:200]}
 
 def _ensure_models():
     t = time.time()
@@ -27,6 +57,15 @@ def _wait_comfy():
 
 def run(job_input, process_input, task_id, audio_duration):
     DIAG.clear()
+    T0 = time.time()
+    mon = Monitor(); mon.start()
+    try:
+        return _run(job_input, process_input, task_id, audio_duration, T0, mon)
+    finally:
+        mon.stop = True
+        DIAG["ressourcen"] = mon.summary(); DIAG["gesamt_s"] = round(time.time() - T0, 1)
+
+def _run(job_input, process_input, task_id, audio_duration, T0, mon):
     # Eingaben sammeln
     def get(prefix, name, tag):
         for kind in ("path", "url", "base64"):
@@ -78,16 +117,35 @@ def run(job_input, process_input, task_id, audio_duration):
     except urllib.error.HTTPError as e:
         return {"error": "ComfyUI lehnt Workflow ab", "diagnose": {"http": e.code, "body": e.read().decode()[:2500], **DIAG}}
     t = time.time(); events = []
+    DIAG["vorbereitung_s"] = round(t - T0, 1)   # inkl. Modell-Download
+    max_gen = min(int(job_input.get("max_gen_s", MAX_GEN_S)), 1500)
+    nodes = []; steps = {}; cur = None
+    ws.settimeout(10)
     while True:
-        m = ws.recv()
+        if time.time() - t > max_gen:
+            try: urllib.request.urlopen(urllib.request.Request(f"http://{SERVER}:8188/interrupt", data=b"")).read()
+            except Exception: pass
+            ws.close(); DIAG["nodes"] = nodes; DIAG["schritte_max_je_knoten"] = steps
+            return {"error": f"Abbruch: ComfyUI-Laufzeit ueber {max_gen} s (Kostenschutz)", "diagnose": DIAG}
+        try:
+            m = ws.recv()
+        except websocket.WebSocketTimeoutException:
+            continue
         if isinstance(m, str):
             m = json.loads(m)
-            if m["type"] in ("execution_error", "execution_interrupted"):
-                events.append({"type": m["type"], "data": str(m.get("data"))[:2000]})
-            if m["type"] == "executing" and m["data"]["node"] is None and m["data"].get("prompt_id") == pid:
-                break
-            if m["type"] == "execution_error":
-                break
+            ty = m["type"]
+            if ty in ("execution_error", "execution_interrupted"):
+                events.append({"type": ty, "data": str(m.get("data"))[:2000]})
+            if ty == "executing":
+                n = m["data"].get("node"); nodes.append([n, round(time.time() - t, 1)]); cur = n
+                if n is None and m["data"].get("prompt_id") == pid: break
+            if ty == "progress":
+                DIAG.setdefault("erster_schritt_s", round(time.time() - t, 1))   # = Modell laden + Textcodierung + Audio
+                d = m["data"]; k = str(d.get("node") or cur)
+                steps[k] = max(steps.get(k, 0), d.get("max", 0))   # Schrittzahl laut ComfyUI (max) und erreicht (value)
+                steps[k + "_erreicht"] = max(steps.get(k + "_erreicht", 0), d.get("value", 0))
+            if ty == "execution_error": break
+    DIAG["nodes"] = nodes[:300]; DIAG["schritte_max_je_knoten"] = steps
     ws.close()
     DIAG["gen_s"] = round(time.time() - t, 1); DIAG["events"] = events
     h = json.loads(urllib.request.urlopen(f"http://{SERVER}:8188/history/{pid}").read())[pid]
